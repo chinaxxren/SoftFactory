@@ -56,6 +56,8 @@ struct PersistedState {
     git_changes: usize,
     #[serde(default)]
     git_clean: bool,
+    #[serde(default)]
+    diff_preview: String,
 }
 
 struct SoftwareFactoryApp {
@@ -69,6 +71,7 @@ struct SoftwareFactoryApp {
     git_branch: String,
     git_changes: usize,
     git_clean: bool,
+    diff_preview: String,
 }
 
 impl SoftwareFactoryApp {
@@ -121,6 +124,7 @@ impl SoftwareFactoryApp {
             git_branch: "unknown".into(),
             git_changes: 0,
             git_clean: true,
+            diff_preview: "No diff loaded. Refresh Git to inspect the current worktree.".into(),
         }
     }
 
@@ -178,6 +182,9 @@ impl SoftwareFactoryApp {
             app.git_changes = saved.git_changes;
             app.git_clean = saved.git_clean;
         }
+        if !saved.diff_preview.is_empty() {
+            app.diff_preview = saved.diff_preview;
+        }
         app
     }
 
@@ -212,6 +219,7 @@ impl SoftwareFactoryApp {
             git_branch: self.git_branch.clone(),
             git_changes: self.git_changes,
             git_clean: self.git_clean,
+            diff_preview: self.diff_preview.clone(),
         };
         let Ok(json) = serde_json::to_string_pretty(&state) else {
             return;
@@ -338,6 +346,66 @@ impl SoftwareFactoryApp {
             }
             Err(error) => {
                 self.notice = "Could not start git · install Git to enable land checks".into();
+                self.record_activity("LAND", format!("Could not start git: {error}"));
+            }
+        }
+
+        self.save();
+        cx.notify();
+    }
+
+    fn load_diff(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let workspace = PathBuf::from(&self.workspace);
+        let result = Command::new("git")
+            .args(["diff", "--no-ext-diff", "--unified=2"])
+            .current_dir(&workspace)
+            .output();
+
+        match result {
+            Ok(output) if output.status.success() => {
+                let diff = String::from_utf8_lossy(&output.stdout);
+                let preview = if diff.trim().is_empty() {
+                    "Working tree is clean. There is no unstaged diff to preview.".into()
+                } else {
+                    diff.chars().take(4200).collect::<String>()
+                };
+                let truncated = diff.chars().count() > 4200;
+                self.diff_preview = if truncated {
+                    format!("{preview}\n\n… diff truncated at 4200 characters")
+                } else {
+                    preview
+                };
+                self.notice = if diff.trim().is_empty() {
+                    "No unstaged diff · working tree is clean".into()
+                } else {
+                    "Loaded unstaged diff preview".into()
+                };
+                self.record_activity(
+                    "LAND",
+                    if diff.trim().is_empty() {
+                        String::from("No unstaged diff to review")
+                    } else {
+                        String::from("Loaded unstaged diff for land review")
+                    },
+                );
+            }
+            Ok(output) => {
+                let detail = String::from_utf8_lossy(&output.stderr)
+                    .trim()
+                    .chars()
+                    .take(180)
+                    .collect::<String>();
+                self.diff_preview = if detail.is_empty() {
+                    "Git diff failed.".into()
+                } else {
+                    format!("Git diff failed: {detail}")
+                };
+                self.notice = "Could not load diff preview".into();
+                self.record_activity("LAND", "Git diff preview failed");
+            }
+            Err(error) => {
+                self.diff_preview = format!("Could not start git: {error}");
+                self.notice = "Could not start git · install Git to load diffs".into();
                 self.record_activity("LAND", format!("Could not start git: {error}"));
             }
         }
@@ -776,6 +844,38 @@ impl SoftwareFactoryApp {
                             ),
                     ),
             );
+        let diff_card = Self::card(
+            "DIFF PREVIEW",
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .p_3()
+                        .rounded_md()
+                        .bg(rgb(BG))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(self.diff_preview.clone()),
+                )
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(PANEL_ALT))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .text_xs()
+                        .text_color(rgb(TEXT))
+                        .cursor_pointer()
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::load_diff))
+                        .child("Load unstaged diff"),
+                ),
+        );
         let journal = Self::card(
             "RUN JOURNAL",
             div()
@@ -815,6 +915,7 @@ impl SoftwareFactoryApp {
             .child(pipeline)
             .child(queue_and_memory)
             .child(workspace_card)
+            .child(diff_card)
             .child(journal)
             .child(notice)
     }
