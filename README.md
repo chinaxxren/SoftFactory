@@ -14,6 +14,7 @@ A Rust + GPUI desktop control plane inspired by the captured `@0xCodez` post.
 - Local workspace gate that runs `cargo +nightly check --quiet` from `FORGEFLOW_WORKSPACE` or the current directory
 - Git land-check summary with branch name, changed-file count, and clean/dirty state
 - Truncated unstaged diff preview for land review
+- Split-stage builder workspace provisioning through detached Git worktrees
 
 ## Run
 

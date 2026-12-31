@@ -40,6 +40,13 @@ struct Activity {
     message: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct BuilderWorkspace {
+    name: String,
+    path: String,
+    status: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct PersistedState {
     tickets: Vec<Ticket>,
@@ -58,6 +65,8 @@ struct PersistedState {
     git_clean: bool,
     #[serde(default)]
     diff_preview: String,
+    #[serde(default)]
+    builders: Vec<BuilderWorkspace>,
 }
 
 struct SoftwareFactoryApp {
@@ -72,6 +81,7 @@ struct SoftwareFactoryApp {
     git_changes: usize,
     git_clean: bool,
     diff_preview: String,
+    builders: Vec<BuilderWorkspace>,
 }
 
 impl SoftwareFactoryApp {
@@ -125,6 +135,7 @@ impl SoftwareFactoryApp {
             git_changes: 0,
             git_clean: true,
             diff_preview: "No diff loaded. Refresh Git to inspect the current worktree.".into(),
+            builders: Vec::new(),
         }
     }
 
@@ -185,6 +196,7 @@ impl SoftwareFactoryApp {
         if !saved.diff_preview.is_empty() {
             app.diff_preview = saved.diff_preview;
         }
+        app.builders = saved.builders;
         app
     }
 
@@ -220,6 +232,7 @@ impl SoftwareFactoryApp {
             git_changes: self.git_changes,
             git_clean: self.git_clean,
             diff_preview: self.diff_preview.clone(),
+            builders: self.builders.clone(),
         };
         let Ok(json) = serde_json::to_string_pretty(&state) else {
             return;
@@ -350,6 +363,111 @@ impl SoftwareFactoryApp {
             }
         }
 
+        self.save();
+        cx.notify();
+    }
+
+    fn create_builders(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let workspace = PathBuf::from(&self.workspace);
+        let Some(parent) = workspace.parent() else {
+            self.notice = "Could not determine a parent directory for builder workspaces".into();
+            self.record_activity("SPLIT", "Builder workspace parent directory is unavailable");
+            self.save();
+            cx.notify();
+            return;
+        };
+        let project_name = workspace
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project");
+        let builder_root = parent.join(format!("{project_name}.forgeflow-builders"));
+        if let Err(error) = fs::create_dir_all(&builder_root) {
+            self.notice = "Could not create builder workspace directory".into();
+            self.record_activity("SPLIT", format!("Could not create builder root: {error}"));
+            self.save();
+            cx.notify();
+            return;
+        }
+
+        let mut builders = Vec::new();
+        let mut ready = 0;
+        for name in ["builder-a", "builder-b"] {
+            let path = builder_root.join(name);
+            let path_string = path.display().to_string();
+            if path.join(".git").exists() {
+                builders.push(BuilderWorkspace {
+                    name: name.into(),
+                    path: path_string.clone(),
+                    status: "READY · existing worktree".into(),
+                });
+                ready += 1;
+                continue;
+            }
+            if path.exists() {
+                builders.push(BuilderWorkspace {
+                    name: name.into(),
+                    path: path_string,
+                    status: "BLOCKED · path already exists".into(),
+                });
+                self.record_activity(
+                    "SPLIT",
+                    format!("{name} path already exists; not overwritten"),
+                );
+                continue;
+            }
+
+            match Command::new("git")
+                .args(["worktree", "add", "--detach"])
+                .arg(&path)
+                .arg("HEAD")
+                .current_dir(&workspace)
+                .output()
+            {
+                Ok(output) if output.status.success() => {
+                    builders.push(BuilderWorkspace {
+                        name: name.into(),
+                        path: path_string.clone(),
+                        status: "READY · detached HEAD".into(),
+                    });
+                    ready += 1;
+                    self.record_activity("SPLIT", format!("{name} isolated workspace created"));
+                }
+                Ok(output) => {
+                    let detail = String::from_utf8_lossy(&output.stderr)
+                        .trim()
+                        .chars()
+                        .take(180)
+                        .collect::<String>();
+                    builders.push(BuilderWorkspace {
+                        name: name.into(),
+                        path: path_string,
+                        status: "BLOCKED · git worktree failed".into(),
+                    });
+                    self.record_activity(
+                        "SPLIT",
+                        if detail.is_empty() {
+                            format!("{name} worktree creation failed")
+                        } else {
+                            format!("{name} worktree failed: {detail}")
+                        },
+                    );
+                }
+                Err(error) => {
+                    builders.push(BuilderWorkspace {
+                        name: name.into(),
+                        path: path_string,
+                        status: "BLOCKED · Git unavailable".into(),
+                    });
+                    self.record_activity(
+                        "SPLIT",
+                        format!("Could not start git for {name}: {error}"),
+                    );
+                }
+            }
+        }
+
+        self.builders = builders;
+        self.notice = format!("Builder workspaces · {ready} / 2 ready");
         self.save();
         cx.notify();
     }
@@ -876,6 +994,72 @@ impl SoftwareFactoryApp {
                         .child("Load unstaged diff"),
                 ),
         );
+        let builders_card = Self::card(
+            "BUILDER WORKSPACES",
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(if self.builders.is_empty() {
+                    vec![div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("No isolated builder workspaces created yet.")
+                        .into_any_element()]
+                } else {
+                    self.builders
+                        .iter()
+                        .map(|builder| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(rgb(TEXT))
+                                                .child(builder.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(MUTED))
+                                                .child(builder.path.clone()),
+                                        ),
+                                )
+                                .child(Self::pill(
+                                    builder.status.clone(),
+                                    if builder.status.starts_with("READY") {
+                                        CYAN
+                                    } else {
+                                        AMBER
+                                    },
+                                ))
+                                .into_any_element()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(PANEL_ALT))
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .text_xs()
+                        .text_color(rgb(TEXT))
+                        .cursor_pointer()
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::create_builders))
+                        .child("Create / refresh builder workspaces"),
+                ),
+        );
         let journal = Self::card(
             "RUN JOURNAL",
             div()
@@ -916,6 +1100,7 @@ impl SoftwareFactoryApp {
             .child(queue_and_memory)
             .child(workspace_card)
             .child(diff_card)
+            .child(builders_card)
             .child(journal)
             .child(notice)
     }
