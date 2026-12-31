@@ -11,6 +11,7 @@ A Rust + GPUI desktop control plane inspired by the captured `@0xCodez` post.
 - Improve: daily A/B experiment queue and durable decision memory
 - Local “source post” documentation and eight downloaded slide images under `docs/`
 - Persistent local state for tickets, factory progress, the latest notice, and the run journal
+- Local workspace gate that runs `cargo +nightly check --quiet` from `FORGEFLOW_WORKSPACE` or the current directory
 
 ## Run
 

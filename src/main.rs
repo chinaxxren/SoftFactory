@@ -4,7 +4,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use serde::{Deserialize, Serialize};
-use std::{env, fs, path::PathBuf};
+use std::{env, fs, path::PathBuf, process::Command};
 
 const BG: u32 = 0x0b0e13;
 const PANEL: u32 = 0x121720;
@@ -48,6 +48,8 @@ struct PersistedState {
     notice: String,
     #[serde(default)]
     activity: Vec<Activity>,
+    #[serde(default)]
+    workspace: String,
 }
 
 struct SoftwareFactoryApp {
@@ -57,6 +59,7 @@ struct SoftwareFactoryApp {
     run_step: usize,
     notice: String,
     activity: Vec<Activity>,
+    workspace: String,
 }
 
 impl SoftwareFactoryApp {
@@ -100,6 +103,12 @@ impl SoftwareFactoryApp {
                     message: "Release gate contract added to decision memory".into(),
                 },
             ],
+            workspace: env::var_os("FORGEFLOW_WORKSPACE")
+                .map(PathBuf::from)
+                .or_else(|| env::current_dir().ok())
+                .unwrap_or_default()
+                .display()
+                .to_string(),
         }
     }
 
@@ -149,6 +158,9 @@ impl SoftwareFactoryApp {
         if !saved.activity.is_empty() {
             app.activity = saved.activity;
         }
+        if !saved.workspace.is_empty() {
+            app.workspace = saved.workspace;
+        }
         app
     }
 
@@ -179,6 +191,7 @@ impl SoftwareFactoryApp {
             run_step: self.run_step,
             notice: self.notice.clone(),
             activity: self.activity.clone(),
+            workspace: self.workspace.clone(),
         };
         let Ok(json) = serde_json::to_string_pretty(&state) else {
             return;
@@ -245,6 +258,67 @@ impl SoftwareFactoryApp {
             },
             labels[self.run_step],
         );
+        self.save();
+        cx.notify();
+    }
+
+    fn verify_workspace(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let workspace = PathBuf::from(&self.workspace);
+        if !workspace.is_dir() {
+            self.notice = format!("Workspace not found · {}", self.workspace);
+            self.record_activity("ENFORCE", "Workspace path is not a directory");
+            self.save();
+            cx.notify();
+            return;
+        }
+
+        self.notice = "Running cargo +nightly check · workspace gate in progress".into();
+        self.record_activity("ENFORCE", "Started cargo +nightly check");
+        cx.notify();
+
+        let result = Command::new("cargo")
+            .args(["+nightly", "check", "--quiet"])
+            .current_dir(&workspace)
+            .output();
+
+        match result {
+            Ok(output) if output.status.success() => {
+                self.notice = "Workspace checks green · cargo +nightly check passed".into();
+                self.record_activity("ENFORCE", "cargo +nightly check passed");
+                if let Some(ticket) = self.tickets.get_mut(self.selected_ticket) {
+                    if ticket.progress < 100 {
+                        ticket.stage = "Verified".into();
+                        ticket.progress = ticket.progress.max(88);
+                    }
+                }
+            }
+            Ok(output) => {
+                let bytes: &[u8] = if output.stderr.is_empty() {
+                    &output.stdout
+                } else {
+                    &output.stderr
+                };
+                let detail = String::from_utf8_lossy(bytes)
+                    .lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or("cargo check failed")
+                    .trim()
+                    .chars()
+                    .take(180)
+                    .collect::<String>();
+                self.notice = "Workspace checks failed · inspect the run journal".into();
+                self.record_activity("ENFORCE", format!("cargo check failed: {detail}"));
+                if let Some(ticket) = self.tickets.get_mut(self.selected_ticket) {
+                    ticket.stage = "Needs fix".into();
+                }
+            }
+            Err(error) => {
+                self.notice = "Could not start cargo · verify the Rust toolchain".into();
+                self.record_activity("ENFORCE", format!("Could not start cargo: {error}"));
+            }
+        }
+
         self.save();
         cx.notify();
     }
@@ -407,6 +481,20 @@ impl SoftwareFactoryApp {
                             .px_3()
                             .py_2()
                             .rounded_md()
+                            .bg(rgb(0x19302f))
+                            .border_1()
+                            .border_color(rgb(0x2c6d62))
+                            .text_sm()
+                            .text_color(rgb(CYAN))
+                            .cursor_pointer()
+                            .on_mouse_up(MouseButton::Left, cx.listener(Self::verify_workspace))
+                            .child("Verify workspace"),
+                    )
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
                             .bg(rgb(PANEL_ALT))
                             .border_1()
                             .border_color(rgb(BORDER))
@@ -561,6 +649,25 @@ impl SoftwareFactoryApp {
         );
 
         let queue_and_memory = div().flex().gap_4().child(queue).child(memory);
+        let workspace_card = Self::card(
+            "WORKSPACE GATE",
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(TEXT))
+                        .child(self.workspace.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("cargo +nightly check · local execution · no cloud required"),
+                ),
+        );
         let journal = Self::card(
             "RUN JOURNAL",
             div()
@@ -599,6 +706,7 @@ impl SoftwareFactoryApp {
             .child(stats)
             .child(pipeline)
             .child(queue_and_memory)
+            .child(workspace_card)
             .child(journal)
             .child(notice)
     }
