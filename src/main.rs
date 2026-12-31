@@ -50,6 +50,12 @@ struct PersistedState {
     activity: Vec<Activity>,
     #[serde(default)]
     workspace: String,
+    #[serde(default)]
+    git_branch: String,
+    #[serde(default)]
+    git_changes: usize,
+    #[serde(default)]
+    git_clean: bool,
 }
 
 struct SoftwareFactoryApp {
@@ -60,6 +66,9 @@ struct SoftwareFactoryApp {
     notice: String,
     activity: Vec<Activity>,
     workspace: String,
+    git_branch: String,
+    git_changes: usize,
+    git_clean: bool,
 }
 
 impl SoftwareFactoryApp {
@@ -109,6 +118,9 @@ impl SoftwareFactoryApp {
                 .unwrap_or_default()
                 .display()
                 .to_string(),
+            git_branch: "unknown".into(),
+            git_changes: 0,
+            git_clean: true,
         }
     }
 
@@ -161,6 +173,11 @@ impl SoftwareFactoryApp {
         if !saved.workspace.is_empty() {
             app.workspace = saved.workspace;
         }
+        if !saved.git_branch.is_empty() {
+            app.git_branch = saved.git_branch;
+            app.git_changes = saved.git_changes;
+            app.git_clean = saved.git_clean;
+        }
         app
     }
 
@@ -192,6 +209,9 @@ impl SoftwareFactoryApp {
             notice: self.notice.clone(),
             activity: self.activity.clone(),
             workspace: self.workspace.clone(),
+            git_branch: self.git_branch.clone(),
+            git_changes: self.git_changes,
+            git_clean: self.git_clean,
         };
         let Ok(json) = serde_json::to_string_pretty(&state) else {
             return;
@@ -258,6 +278,70 @@ impl SoftwareFactoryApp {
             },
             labels[self.run_step],
         );
+        self.save();
+        cx.notify();
+    }
+
+    fn refresh_git(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let workspace = PathBuf::from(&self.workspace);
+        let result = Command::new("git")
+            .args(["status", "--short", "--branch"])
+            .current_dir(&workspace)
+            .output();
+
+        match result {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let mut lines = text.lines();
+                let branch_line = lines.next().unwrap_or("## unknown");
+                self.git_branch = branch_line
+                    .strip_prefix("## ")
+                    .unwrap_or(branch_line)
+                    .split("...")
+                    .next()
+                    .unwrap_or("unknown")
+                    .to_string();
+                self.git_changes = lines.filter(|line| !line.trim().is_empty()).count();
+                self.git_clean = self.git_changes == 0;
+                self.notice = if self.git_clean {
+                    format!("Git clean · {}", self.git_branch)
+                } else {
+                    format!("Git needs attention · {} changed file(s)", self.git_changes)
+                };
+                self.record_activity(
+                    "LAND",
+                    if self.git_clean {
+                        format!("Git clean on {}", self.git_branch)
+                    } else {
+                        format!(
+                            "{} changed file(s) on {}",
+                            self.git_changes, self.git_branch
+                        )
+                    },
+                );
+            }
+            Ok(output) => {
+                let detail = String::from_utf8_lossy(&output.stderr)
+                    .trim()
+                    .chars()
+                    .take(180)
+                    .collect::<String>();
+                self.notice = "Git status failed · verify this is a repository".into();
+                self.record_activity(
+                    "LAND",
+                    if detail.is_empty() {
+                        "Git status failed".into()
+                    } else {
+                        format!("Git status failed: {detail}")
+                    },
+                );
+            }
+            Err(error) => {
+                self.notice = "Could not start git · install Git to enable land checks".into();
+                self.record_activity("LAND", format!("Could not start git: {error}"));
+            }
+        }
+
         self.save();
         cx.notify();
     }
@@ -649,25 +733,49 @@ impl SoftwareFactoryApp {
         );
 
         let queue_and_memory = div().flex().gap_4().child(queue).child(memory);
-        let workspace_card = Self::card(
-            "WORKSPACE GATE",
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(TEXT))
-                        .child(self.workspace.clone()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(MUTED))
-                        .child("cargo +nightly check · local execution · no cloud required"),
-                ),
-        );
+        let workspace_card =
+            Self::card(
+                "WORKSPACE GATE",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(TEXT))
+                            .child(self.workspace.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                                "cargo +nightly check · local execution · no cloud required",
+                            ))
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(rgb(if self.git_clean { 0x19302f } else { 0x3a2b1d }))
+                                    .text_xs()
+                                    .text_color(rgb(if self.git_clean { CYAN } else { AMBER }))
+                                    .cursor_pointer()
+                                    .on_mouse_up(MouseButton::Left, cx.listener(Self::refresh_git))
+                                    .child(format!(
+                                        "{} · {}",
+                                        self.git_branch,
+                                        if self.git_clean {
+                                            "CLEAN".to_string()
+                                        } else {
+                                            format!("{} CHANGED", self.git_changes)
+                                        }
+                                    )),
+                            ),
+                    ),
+            );
         let journal = Self::card(
             "RUN JOURNAL",
             div()
