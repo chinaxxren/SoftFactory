@@ -15,6 +15,7 @@ A Rust + GPUI desktop control plane inspired by the captured `@0xCodez` post.
 - Git land-check summary with branch name, changed-file count, and clean/dirty state
 - Truncated unstaged diff preview for land review
 - Split-stage builder workspace provisioning through detached Git worktrees
+- Per-builder `cargo +nightly check` verification with independent status badges
 
 ## Run
 

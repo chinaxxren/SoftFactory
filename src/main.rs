@@ -45,6 +45,8 @@ struct BuilderWorkspace {
     name: String,
     path: String,
     status: String,
+    #[serde(default)]
+    check_status: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -197,6 +199,11 @@ impl SoftwareFactoryApp {
             app.diff_preview = saved.diff_preview;
         }
         app.builders = saved.builders;
+        for builder in &mut app.builders {
+            if builder.check_status.is_empty() {
+                builder.check_status = "NOT RUN".into();
+            }
+        }
         app
     }
 
@@ -367,6 +374,82 @@ impl SoftwareFactoryApp {
         cx.notify();
     }
 
+    fn verify_builder(
+        &mut self,
+        index: usize,
+        _: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(builder) = self.builders.get(index) else {
+            return;
+        };
+        let name = builder.name.clone();
+        let path = PathBuf::from(&builder.path);
+        if !path.is_dir() {
+            if let Some(builder) = self.builders.get_mut(index) {
+                builder.check_status = "FAILED · path missing".into();
+            }
+            self.notice = format!("{name} workspace is missing");
+            self.record_activity("ENFORCE", format!("{name} workspace path is missing"));
+            self.save();
+            cx.notify();
+            return;
+        }
+
+        self.notice = format!("Checking {name} · cargo +nightly check in progress");
+        if let Some(builder) = self.builders.get_mut(index) {
+            builder.check_status = "RUNNING".into();
+        }
+        cx.notify();
+
+        let result = Command::new("cargo")
+            .args(["+nightly", "check", "--quiet"])
+            .current_dir(&path)
+            .output();
+        match result {
+            Ok(output) if output.status.success() => {
+                if let Some(builder) = self.builders.get_mut(index) {
+                    builder.check_status = "GREEN · cargo check".into();
+                }
+                self.notice = format!("{name} checks green");
+                self.record_activity("ENFORCE", format!("{name} passed cargo +nightly check"));
+            }
+            Ok(output) => {
+                let detail = String::from_utf8_lossy(&output.stderr)
+                    .trim()
+                    .chars()
+                    .take(180)
+                    .collect::<String>();
+                if let Some(builder) = self.builders.get_mut(index) {
+                    builder.check_status = "FAILED · cargo check".into();
+                }
+                self.notice = format!("{name} checks failed");
+                self.record_activity(
+                    "ENFORCE",
+                    if detail.is_empty() {
+                        format!("{name} cargo check failed")
+                    } else {
+                        format!("{name} cargo check failed: {detail}")
+                    },
+                );
+            }
+            Err(error) => {
+                if let Some(builder) = self.builders.get_mut(index) {
+                    builder.check_status = "FAILED · cargo unavailable".into();
+                }
+                self.notice = format!("Could not start cargo for {name}");
+                self.record_activity(
+                    "ENFORCE",
+                    format!("Could not start cargo for {name}: {error}"),
+                );
+            }
+        }
+
+        self.save();
+        cx.notify();
+    }
+
     fn create_builders(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let workspace = PathBuf::from(&self.workspace);
         let Some(parent) = workspace.parent() else {
@@ -399,6 +482,7 @@ impl SoftwareFactoryApp {
                     name: name.into(),
                     path: path_string.clone(),
                     status: "READY · existing worktree".into(),
+                    check_status: "NOT RUN".into(),
                 });
                 ready += 1;
                 continue;
@@ -408,6 +492,7 @@ impl SoftwareFactoryApp {
                     name: name.into(),
                     path: path_string,
                     status: "BLOCKED · path already exists".into(),
+                    check_status: "SKIPPED".into(),
                 });
                 self.record_activity(
                     "SPLIT",
@@ -428,6 +513,7 @@ impl SoftwareFactoryApp {
                         name: name.into(),
                         path: path_string.clone(),
                         status: "READY · detached HEAD".into(),
+                        check_status: "NOT RUN".into(),
                     });
                     ready += 1;
                     self.record_activity("SPLIT", format!("{name} isolated workspace created"));
@@ -442,6 +528,7 @@ impl SoftwareFactoryApp {
                         name: name.into(),
                         path: path_string,
                         status: "BLOCKED · git worktree failed".into(),
+                        check_status: "SKIPPED".into(),
                     });
                     self.record_activity(
                         "SPLIT",
@@ -457,6 +544,7 @@ impl SoftwareFactoryApp {
                         name: name.into(),
                         path: path_string,
                         status: "BLOCKED · Git unavailable".into(),
+                        check_status: "SKIPPED".into(),
                     });
                     self.record_activity(
                         "SPLIT",
@@ -1033,14 +1121,47 @@ impl SoftwareFactoryApp {
                                                 .child(builder.path.clone()),
                                         ),
                                 )
-                                .child(Self::pill(
-                                    builder.status.clone(),
-                                    if builder.status.starts_with("READY") {
-                                        CYAN
-                                    } else {
-                                        AMBER
-                                    },
-                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .items_end()
+                                        .gap_1()
+                                        .child(Self::pill(
+                                            builder.status.clone(),
+                                            if builder.status.starts_with("READY") {
+                                                CYAN
+                                            } else {
+                                                AMBER
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .bg(rgb(PANEL_ALT))
+                                                .border_1()
+                                                .border_color(rgb(BORDER))
+                                                .text_xs()
+                                                .text_color(rgb(TEXT))
+                                                .cursor_pointer()
+                                                .on_mouse_up(
+                                                    MouseButton::Left,
+                                                    cx.listener({
+                                                        let index = self
+                                                            .builders
+                                                            .iter()
+                                                            .position(|item| item.name == builder.name)
+                                                            .unwrap_or(0);
+                                                        move |app, event: &MouseUpEvent, window, cx| {
+                                                            app.verify_builder(index, event, window, cx)
+                                                        }
+                                                    }),
+                                                )
+                                                .child(builder.check_status.clone()),
+                                        ),
+                                )
                                 .into_any_element()
                         })
                         .collect::<Vec<_>>()
