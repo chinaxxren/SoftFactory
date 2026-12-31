@@ -10,7 +10,7 @@ A Rust + GPUI desktop control plane inspired by the captured `@0xCodez` post.
 - Land: one queue, batches of at most three changes, Windows/macOS/Linux gates
 - Improve: daily A/B experiment queue and durable decision memory
 - Local “source post” documentation and eight downloaded slide images under `docs/`
-- Persistent local state for tickets, factory progress, and the latest notice
+- Persistent local state for tickets, factory progress, the latest notice, and the run journal
 
 ## Run
 

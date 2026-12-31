@@ -34,12 +34,20 @@ struct Ticket {
     progress: u8,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct Activity {
+    stage: String,
+    message: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct PersistedState {
     tickets: Vec<Ticket>,
     selected_ticket: usize,
     run_step: usize,
     notice: String,
+    #[serde(default)]
+    activity: Vec<Activity>,
 }
 
 struct SoftwareFactoryApp {
@@ -48,6 +56,7 @@ struct SoftwareFactoryApp {
     selected_ticket: usize,
     run_step: usize,
     notice: String,
+    activity: Vec<Activity>,
 }
 
 impl SoftwareFactoryApp {
@@ -77,6 +86,20 @@ impl SoftwareFactoryApp {
             selected_ticket: 0,
             run_step: 0,
             notice: "All gates green · last run 2m 38s ago".into(),
+            activity: vec![
+                Activity {
+                    stage: "LAND".into(),
+                    message: "All platform gates passed for SF-104".into(),
+                },
+                Activity {
+                    stage: "REVIEW".into(),
+                    message: "Blind reviewers agreed on the safer patch".into(),
+                },
+                Activity {
+                    stage: "DECIDE".into(),
+                    message: "Release gate contract added to decision memory".into(),
+                },
+            ],
         }
     }
 
@@ -123,7 +146,20 @@ impl SoftwareFactoryApp {
         if !saved.notice.is_empty() {
             app.notice = saved.notice;
         }
+        if !saved.activity.is_empty() {
+            app.activity = saved.activity;
+        }
         app
+    }
+
+    fn record_activity(&mut self, stage: &str, message: impl Into<String>) {
+        self.activity.push(Activity {
+            stage: stage.into(),
+            message: message.into(),
+        });
+        if self.activity.len() > 8 {
+            self.activity.remove(0);
+        }
     }
 
     fn save(&self) {
@@ -142,6 +178,7 @@ impl SoftwareFactoryApp {
             selected_ticket: self.selected_ticket,
             run_step: self.run_step,
             notice: self.notice.clone(),
+            activity: self.activity.clone(),
         };
         let Ok(json) = serde_json::to_string_pretty(&state) else {
             return;
@@ -189,12 +226,25 @@ impl SoftwareFactoryApp {
             "Landed safely · memory updated",
         ];
         self.notice = labels[self.run_step].into();
-        if self.run_step == 3 {
-            if let Some(ticket) = self.tickets.get_mut(self.selected_ticket) {
-                ticket.stage = "Landed".into();
-                ticket.progress = 100;
-            }
+        let (stage, progress) = match self.run_step {
+            1 => ("Building", 28),
+            2 => ("Review room", 68),
+            3 => ("Landed", 100),
+            _ => ("Queued", 8),
+        };
+        if let Some(ticket) = self.tickets.get_mut(self.selected_ticket) {
+            ticket.stage = stage.into();
+            ticket.progress = progress;
         }
+        self.record_activity(
+            match self.run_step {
+                1 => "SPLIT",
+                2 => "REVIEW",
+                3 => "LAND",
+                _ => "DECIDE",
+            },
+            labels[self.run_step],
+        );
         self.save();
         cx.notify();
     }
@@ -211,6 +261,7 @@ impl SoftwareFactoryApp {
         });
         self.selected_ticket = self.tickets.len() - 1;
         self.notice = "New ticket added to the autonomous queue".into();
+        self.record_activity("DECIDE", "New ticket added to the autonomous queue");
         self.save();
         cx.notify();
     }
@@ -510,6 +561,26 @@ impl SoftwareFactoryApp {
         );
 
         let queue_and_memory = div().flex().gap_4().child(queue).child(memory);
+        let journal = Self::card(
+            "RUN JOURNAL",
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(self.activity.iter().rev().take(5).map(|entry| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(Self::pill(entry.stage.clone(), CYAN))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(entry.message.clone()),
+                        )
+                })),
+        );
         let notice = div()
             .p_3()
             .rounded_lg()
@@ -528,6 +599,7 @@ impl SoftwareFactoryApp {
             .child(stats)
             .child(pipeline)
             .child(queue_and_memory)
+            .child(journal)
             .child(notice)
     }
 
