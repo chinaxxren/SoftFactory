@@ -1,6 +1,6 @@
 use gpui::{
     div, prelude::*, px, rgb, size, App, Bounds, Context, MouseButton, MouseUpEvent, Render,
-    SharedString, Window, WindowBounds, WindowOptions,
+    SharedString, Task, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,21 @@ struct BuilderWorkspace {
     check_status: String,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct CheckDefinition {
+    name: String,
+    program: String,
+    args: Vec<String>,
+    required: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct CheckResult {
+    name: String,
+    status: String,
+    output: String,
+}
+
 #[derive(Serialize, Deserialize)]
 struct PersistedState {
     tickets: Vec<Ticket>,
@@ -69,6 +84,10 @@ struct PersistedState {
     diff_preview: String,
     #[serde(default)]
     builders: Vec<BuilderWorkspace>,
+    #[serde(default)]
+    checks: Vec<CheckDefinition>,
+    #[serde(default)]
+    check_results: Vec<CheckResult>,
 }
 
 struct SoftwareFactoryApp {
@@ -84,6 +103,10 @@ struct SoftwareFactoryApp {
     git_clean: bool,
     diff_preview: String,
     builders: Vec<BuilderWorkspace>,
+    checks: Vec<CheckDefinition>,
+    check_results: Vec<CheckResult>,
+    check_running: bool,
+    check_task: Option<Task<()>>,
 }
 
 impl SoftwareFactoryApp {
@@ -138,6 +161,45 @@ impl SoftwareFactoryApp {
             git_clean: true,
             diff_preview: "No diff loaded. Refresh Git to inspect the current worktree.".into(),
             builders: Vec::new(),
+            checks: vec![
+                CheckDefinition {
+                    name: "cargo check".into(),
+                    program: "cargo".into(),
+                    args: vec!["+nightly".into(), "check".into(), "--quiet".into()],
+                    required: true,
+                },
+                CheckDefinition {
+                    name: "cargo test".into(),
+                    program: "cargo".into(),
+                    args: vec!["+nightly".into(), "test".into(), "--quiet".into()],
+                    required: true,
+                },
+                CheckDefinition {
+                    name: "cargo fmt".into(),
+                    program: "cargo".into(),
+                    args: vec!["fmt".into(), "--all".into(), "--".into(), "--check".into()],
+                    required: false,
+                },
+            ],
+            check_results: vec![
+                CheckResult {
+                    name: "cargo check".into(),
+                    status: "NOT RUN".into(),
+                    output: String::new(),
+                },
+                CheckResult {
+                    name: "cargo test".into(),
+                    status: "NOT RUN".into(),
+                    output: String::new(),
+                },
+                CheckResult {
+                    name: "cargo fmt".into(),
+                    status: "NOT RUN".into(),
+                    output: String::new(),
+                },
+            ],
+            check_running: false,
+            check_task: None,
         }
     }
 
@@ -199,6 +261,12 @@ impl SoftwareFactoryApp {
             app.diff_preview = saved.diff_preview;
         }
         app.builders = saved.builders;
+        if !saved.checks.is_empty() {
+            app.checks = saved.checks;
+        }
+        if !saved.check_results.is_empty() {
+            app.check_results = saved.check_results;
+        }
         for builder in &mut app.builders {
             if builder.check_status.is_empty() {
                 builder.check_status = "NOT RUN".into();
@@ -240,6 +308,8 @@ impl SoftwareFactoryApp {
             git_clean: self.git_clean,
             diff_preview: self.diff_preview.clone(),
             builders: self.builders.clone(),
+            checks: self.checks.clone(),
+            check_results: self.check_results.clone(),
         };
         let Ok(json) = serde_json::to_string_pretty(&state) else {
             return;
@@ -646,6 +716,155 @@ impl SoftwareFactoryApp {
         cx.notify();
     }
 
+    fn finish_enforce_if_ready(&mut self) -> bool {
+        let required_ready = self
+            .checks
+            .iter()
+            .filter(|check| check.required)
+            .all(|check| {
+                self.check_results
+                    .iter()
+                    .find(|result| result.name == check.name)
+                    .is_some_and(|result| result.status == "PASSED")
+            });
+        if !required_ready {
+            return false;
+        }
+
+        if let Some(ticket) = self.tickets.get_mut(self.selected_ticket) {
+            if ticket.progress < 72 && ticket.stage != "Landed" {
+                ticket.stage = "Ready to split".into();
+                ticket.progress = ticket.progress.max(56);
+                self.notice = "Enforce complete · required gates passed".into();
+                self.record_activity("ENFORCE", "All required checks passed; ready to split");
+                return true;
+            }
+        }
+        false
+    }
+
+    fn run_checks(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.check_running {
+            self.notice = "Checks already running · wait for the current gate".into();
+            cx.notify();
+            return;
+        }
+        let workspace = PathBuf::from(&self.workspace);
+        if !workspace.is_dir() {
+            self.notice = format!("Workspace not found · {}", self.workspace);
+            self.record_activity("ENFORCE", "Cannot run checks because workspace is missing");
+            self.save();
+            cx.notify();
+            return;
+        }
+
+        let checks = self.checks.clone();
+        self.check_results = checks
+            .iter()
+            .map(|check| CheckResult {
+                name: check.name.clone(),
+                status: "QUEUED".into(),
+                output: String::new(),
+            })
+            .collect();
+        self.check_running = true;
+        self.notice = format!("Running {} enforce checks in background", checks.len());
+        self.record_activity("ENFORCE", format!("Queued {} enforce checks", checks.len()));
+
+        let task = cx.spawn(async move |entity, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    checks
+                        .into_iter()
+                        .map(|check| {
+                            let result = Command::new(&check.program)
+                                .args(&check.args)
+                                .current_dir(&workspace)
+                                .output();
+                            match result {
+                                Ok(output) => {
+                                    let mut text =
+                                        String::from_utf8_lossy(&output.stdout).to_string();
+                                    if !output.stderr.is_empty() {
+                                        if !text.is_empty() {
+                                            text.push('\n');
+                                        }
+                                        text.push_str(&String::from_utf8_lossy(&output.stderr));
+                                    }
+                                    CheckResult {
+                                        name: check.name,
+                                        status: if output.status.success() {
+                                            "PASSED".into()
+                                        } else {
+                                            "FAILED".into()
+                                        },
+                                        output: text.trim().chars().take(1200).collect(),
+                                    }
+                                }
+                                Err(error) => CheckResult {
+                                    name: check.name,
+                                    status: "ERROR".into(),
+                                    output: error.to_string(),
+                                },
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = entity.update(cx, |app, cx| {
+                app.check_results = results;
+                app.check_running = false;
+                let failed = app
+                    .check_results
+                    .iter()
+                    .filter(|item| item.status == "FAILED" || item.status == "ERROR")
+                    .count();
+                let required_failed =
+                    app.checks
+                        .iter()
+                        .filter(|check| check.required)
+                        .any(|check| {
+                            app.check_results
+                                .iter()
+                                .find(|result| result.name == check.name)
+                                .is_none_or(|result| {
+                                    result.status == "FAILED" || result.status == "ERROR"
+                                })
+                        });
+                let stage_completed = !required_failed && app.finish_enforce_if_ready();
+                if !stage_completed {
+                    app.notice = if !required_failed {
+                        format!(
+                            "All required checks passed · {} / {}",
+                            app.check_results.len() - failed,
+                            app.check_results.len()
+                        )
+                    } else {
+                        format!("Enforce checks failed · {failed} gate(s) need attention")
+                    };
+                }
+                app.record_activity("ENFORCE", app.notice.clone());
+                app.save();
+                cx.notify();
+            });
+        });
+        self.check_task = Some(task);
+        self.save();
+        cx.notify();
+    }
+
+    fn cancel_checks(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.check_running {
+            self.check_task = None;
+            self.check_running = false;
+            self.notice = "Checks cancelled · current child process may finish".into();
+            self.record_activity("ENFORCE", "Check task cancelled by user");
+            self.save();
+            cx.notify();
+        }
+    }
+
     fn verify_workspace(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let workspace = PathBuf::from(&self.workspace);
         if !workspace.is_dir() {
@@ -1033,6 +1252,84 @@ impl SoftwareFactoryApp {
         );
 
         let queue_and_memory = div().flex().gap_4().child(queue).child(memory);
+        let checks_card = Self::card(
+            "ENFORCE GATES",
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(self.check_results.iter().map(|result| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(rgb(TEXT))
+                                        .child(result.name.clone()),
+                                )
+                                .child(Self::pill(
+                                    result.status.clone(),
+                                    if result.status == "PASSED" {
+                                        CYAN
+                                    } else if result.status == "FAILED" || result.status == "ERROR"
+                                    {
+                                        RED
+                                    } else {
+                                        AMBER
+                                    },
+                                )),
+                        )
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(
+                            if result.output.is_empty() {
+                                "No output".to_string()
+                            } else {
+                                result.output.chars().take(240).collect::<String>()
+                            },
+                        ))
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(rgb(CYAN))
+                                .text_xs()
+                                .text_color(rgb(BG))
+                                .cursor_pointer()
+                                .on_mouse_up(MouseButton::Left, cx.listener(Self::run_checks))
+                                .child(if self.check_running {
+                                    "Checks running…"
+                                } else {
+                                    "Run enforce checks"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(rgb(PANEL_ALT))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .text_xs()
+                                .text_color(rgb(TEXT))
+                                .cursor_pointer()
+                                .on_mouse_up(MouseButton::Left, cx.listener(Self::cancel_checks))
+                                .child("Cancel"),
+                        ),
+                ),
+        );
         let workspace_card =
             Self::card(
                 "WORKSPACE GATE",
@@ -1273,6 +1570,7 @@ impl SoftwareFactoryApp {
             .child(stats)
             .child(pipeline)
             .child(queue_and_memory)
+            .child(checks_card)
             .child(workspace_card)
             .child(diff_card)
             .child(builders_card)
@@ -1618,7 +1916,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{BuilderWorkspace, SoftwareFactoryApp};
+    use super::{BuilderWorkspace, CheckResult, SoftwareFactoryApp};
 
     fn builder(name: &str, check_status: &str) -> BuilderWorkspace {
         BuilderWorkspace {
@@ -1627,6 +1925,46 @@ mod tests {
             status: "READY · detached HEAD".into(),
             check_status: check_status.into(),
         }
+    }
+
+    #[test]
+    fn enforce_completes_when_required_checks_pass() {
+        let mut app = SoftwareFactoryApp::defaults();
+        app.tickets[0].stage = "Enforce".into();
+        app.tickets[0].progress = 48;
+        app.check_results = vec![
+            CheckResult {
+                name: "cargo check".into(),
+                status: "PASSED".into(),
+                output: String::new(),
+            },
+            CheckResult {
+                name: "cargo test".into(),
+                status: "PASSED".into(),
+                output: String::new(),
+            },
+            CheckResult {
+                name: "cargo fmt".into(),
+                status: "FAILED".into(),
+                output: "formatting needed".into(),
+            },
+        ];
+
+        assert!(app.finish_enforce_if_ready());
+        assert_eq!(app.tickets[0].stage, "Ready to split");
+        assert_eq!(app.tickets[0].progress, 56);
+    }
+
+    #[test]
+    fn enforce_stays_open_when_required_check_fails() {
+        let mut app = SoftwareFactoryApp::defaults();
+        app.tickets[0].stage = "Enforce".into();
+        app.tickets[0].progress = 48;
+        app.check_results[0].status = "FAILED".into();
+        app.check_results[1].status = "PASSED".into();
+
+        assert!(!app.finish_enforce_if_ready());
+        assert_eq!(app.tickets[0].stage, "Enforce");
     }
 
     #[test]

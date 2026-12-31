@@ -10,6 +10,7 @@ A Rust + GPUI desktop control plane inspired by the captured `@0xCodez` post.
 - Land: one queue, batches of at most three changes, Windows/macOS/Linux gates
 - Improve: daily A/B experiment queue and durable decision memory
 - Local “source post” documentation and eight downloaded slide images under `docs/`
+- Development roadmap: [`docs/development-plan.md`](docs/development-plan.md)
 - Persistent local state for tickets, factory progress, the latest notice, and the run journal
 - Local workspace gate that runs `cargo +nightly check --quiet` from `FORGEFLOW_WORKSPACE` or the current directory
 - Git land-check summary with branch name, changed-file count, and clean/dirty state
@@ -17,6 +18,7 @@ A Rust + GPUI desktop control plane inspired by the captured `@0xCodez` post.
 - Split-stage builder workspace provisioning through detached Git worktrees
 - Per-builder `cargo +nightly check` verification with independent status badges
 - Split completion gate that advances a ticket only after both builders are green
+- Enforce gate pipeline with background `cargo check`, `cargo test`, and `cargo fmt` checks
 
 ## Run
 
