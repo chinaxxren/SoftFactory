@@ -17,6 +17,8 @@ A Rust + GPUI desktop control plane inspired by the captured `@0xCodez` post.
 cargo run
 ```
 
+GPUI 0.3 currently uses nightly-only standard-library APIs, so the repository pins the Rust toolchain through `rust-toolchain.toml`. The first run may download the nightly toolchain automatically.
+
 ## Build targets
 
 The UI is implemented with GPUI and is intended to build on Windows, macOS, and Linux using the normal Rust toolchain for each platform:
