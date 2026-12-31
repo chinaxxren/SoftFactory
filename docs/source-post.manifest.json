@@ -1,0 +1,39 @@
+{
+  "source": "https://x.com/0xCodez/status/2138366337223414102",
+  "captured_at": "2026-12-31",
+  "author": "@0xCodez",
+  "media": [
+    "media/post-1.jpg",
+    "media/post-2.jpg",
+    "media/post-3.jpg",
+    "media/post-4.jpg",
+    "media/post-5.jpg",
+    "media/post-6.jpg",
+    "media/post-7.jpg",
+    "media/post-8.jpg"
+  ],
+  "steps": [
+    "DECIDE",
+    "ENFORCE",
+    "SPLIT",
+    "LAND",
+    "IMPROVE"
+  ],
+  "related": [
+    "https://github.com/cursor/plugins",
+    "https://github.com/poteto/how",
+    "https://github.com/oxc-project/oxc",
+    "https://github.com/stryker-mutator/stryker-js",
+    "https://github.com/tokio-rs/turmoil",
+    "https://github.com/tlaplus/tlaplus",
+    "https://github.com/leanprover/lean4",
+    "https://github.com/poteto/noodle",
+    "https://github.com/poteto/verification-skill-example",
+    "https://github.com/microsoft/playwright",
+    "https://github.com/antithesishq/bombadil",
+    "https://github.com/sharkdp/hyperfine",
+    "https://github.com/rust-lang/bors",
+    "https://github.com/promptfoo/promptfoo",
+    "https://github.com/poteto/brainmaxxing"
+  ]
+}
