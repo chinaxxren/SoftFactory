@@ -1,0 +1,30 @@
+# Software Factory
+
+A Rust + GPUI desktop control plane inspired by the captured `@0xCodez` post.
+
+## Current MVP
+
+- Decide: project principles, goals, and empirical research cards
+- Enforce: executable checks, mutation checks, and cross-platform gates
+- Split: two builders + two anonymous reviewers, capped at two rounds
+- Land: one queue, batches of at most three changes, Windows/macOS/Linux gates
+- Improve: daily A/B experiment queue and durable decision memory
+- Local “source post” documentation and eight downloaded slide images under `docs/`
+
+## Run
+
+```powershell
+cargo run
+```
+
+## Build targets
+
+The UI is implemented with GPUI and is intended to build on Windows, macOS, and Linux using the normal Rust toolchain for each platform:
+
+```bash
+cargo build --release
+```
+
+For CI, use the workflow in `.github/workflows/build.yml`.
+
+# SoftFactory
