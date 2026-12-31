@@ -10,6 +10,7 @@ A Rust + GPUI desktop control plane inspired by the captured `@0xCodez` post.
 - Land: one queue, batches of at most three changes, Windows/macOS/Linux gates
 - Improve: daily A/B experiment queue and durable decision memory
 - Local “source post” documentation and eight downloaded slide images under `docs/`
+- Persistent local state for tickets, factory progress, and the latest notice
 
 ## Run
 
@@ -29,4 +30,11 @@ cargo build --release
 
 For CI, use the workflow in `.github/workflows/build.yml`.
 
-# SoftFactory
+## Local state
+
+ForgeFlow stores the current ticket queue and factory progress in `state.json` so the
+control plane resumes after restart. The location follows each platform convention:
+
+- Windows: `%LOCALAPPDATA%\ForgeFlow\state.json`
+- macOS: `~/Library/Application Support/ForgeFlow/state.json`
+- Linux: `$XDG_DATA_HOME/ForgeFlow/state.json`, or `~/.local/share/ForgeFlow/state.json`

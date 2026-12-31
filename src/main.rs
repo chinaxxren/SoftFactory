@@ -1,8 +1,10 @@
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, MouseButton, MouseUpEvent,
-    Render, SharedString, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, rgb, size, App, Bounds, Context, MouseButton, MouseUpEvent, Render,
+    SharedString, Window, WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
+use serde::{Deserialize, Serialize};
+use std::{env, fs, path::PathBuf};
 
 const BG: u32 = 0x0b0e13;
 const PANEL: u32 = 0x121720;
@@ -24,12 +26,20 @@ enum Section {
     Improve,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Ticket {
     title: String,
     meta: String,
     stage: String,
     progress: u8,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedState {
+    tickets: Vec<Ticket>,
+    selected_ticket: usize,
+    run_step: usize,
+    notice: String,
 }
 
 struct SoftwareFactoryApp {
@@ -41,17 +51,108 @@ struct SoftwareFactoryApp {
 }
 
 impl SoftwareFactoryApp {
-    fn new() -> Self {
+    fn defaults() -> Self {
         Self {
             section: Section::Overview,
             tickets: vec![
-                Ticket { title: "Make lander reject flaky checks".into(), meta: "SF-104 · 4 changes · 2 builders".into(), stage: "Review room".into(), progress: 72 },
-                Ticket { title: "Document the release gate contract".into(), meta: "SF-103 · 2 changes · 1 builder".into(), stage: "Enforce".into(), progress: 48 },
-                Ticket { title: "A/B test the concise agent brief".into(), meta: "SF-101 · experiment · blind judge".into(), stage: "Improve".into(), progress: 31 },
+                Ticket {
+                    title: "Make lander reject flaky checks".into(),
+                    meta: "SF-104 · 4 changes · 2 builders".into(),
+                    stage: "Review room".into(),
+                    progress: 72,
+                },
+                Ticket {
+                    title: "Document the release gate contract".into(),
+                    meta: "SF-103 · 2 changes · 1 builder".into(),
+                    stage: "Enforce".into(),
+                    progress: 48,
+                },
+                Ticket {
+                    title: "A/B test the concise agent brief".into(),
+                    meta: "SF-101 · experiment · blind judge".into(),
+                    stage: "Improve".into(),
+                    progress: 31,
+                },
             ],
             selected_ticket: 0,
             run_step: 0,
             notice: "All gates green · last run 2m 38s ago".into(),
+        }
+    }
+
+    fn state_path() -> Option<PathBuf> {
+        #[cfg(target_os = "windows")]
+        let base = env::var_os("LOCALAPPDATA").map(PathBuf::from);
+
+        #[cfg(target_os = "macos")]
+        let base = env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+        });
+
+        #[cfg(target_os = "linux")]
+        let base = env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| {
+            env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
+        });
+
+        base.map(|path| path.join("ForgeFlow").join("state.json"))
+    }
+
+    fn load() -> Self {
+        let defaults = Self::defaults();
+        let Some(path) = Self::state_path() else {
+            return defaults;
+        };
+
+        let Ok(contents) = fs::read_to_string(path) else {
+            return defaults;
+        };
+        let Ok(saved) = serde_json::from_str::<PersistedState>(&contents) else {
+            return defaults;
+        };
+
+        let mut app = defaults;
+        if !saved.tickets.is_empty() {
+            app.tickets = saved.tickets;
+        }
+        app.selected_ticket = saved
+            .selected_ticket
+            .min(app.tickets.len().saturating_sub(1));
+        app.run_step = saved.run_step % 4;
+        if !saved.notice.is_empty() {
+            app.notice = saved.notice;
+        }
+        app
+    }
+
+    fn save(&self) {
+        let Some(path) = Self::state_path() else {
+            return;
+        };
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+
+        let state = PersistedState {
+            tickets: self.tickets.clone(),
+            selected_ticket: self.selected_ticket,
+            run_step: self.run_step,
+            notice: self.notice.clone(),
+        };
+        let Ok(json) = serde_json::to_string_pretty(&state) else {
+            return;
+        };
+
+        // Replace the file explicitly because Windows does not rename over an
+        // existing destination the way Unix platforms do.
+        let temp_path = path.with_extension("json.tmp");
+        if fs::write(&temp_path, json).is_ok() {
+            let _ = fs::remove_file(&path);
+            let _ = fs::rename(temp_path, path);
         }
     }
 
@@ -60,16 +161,33 @@ impl SoftwareFactoryApp {
         cx.notify();
     }
 
-    fn select_overview(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) { self.select(Section::Overview, cx); }
-    fn select_decide(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) { self.select(Section::Decide, cx); }
-    fn select_enforce(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) { self.select(Section::Enforce, cx); }
-    fn select_split(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) { self.select(Section::Split, cx); }
-    fn select_land(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) { self.select(Section::Land, cx); }
-    fn select_improve(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) { self.select(Section::Improve, cx); }
+    fn select_overview(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(Section::Overview, cx);
+    }
+    fn select_decide(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(Section::Decide, cx);
+    }
+    fn select_enforce(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(Section::Enforce, cx);
+    }
+    fn select_split(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(Section::Split, cx);
+    }
+    fn select_land(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(Section::Land, cx);
+    }
+    fn select_improve(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(Section::Improve, cx);
+    }
 
     fn run_factory(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.run_step = (self.run_step + 1) % 4;
-        let labels = ["Factory queued · waiting for builders", "Builders complete · opening blind review", "Reviewers agree · cross-platform gates running", "Landed safely · memory updated"];
+        let labels = [
+            "Factory queued · waiting for builders",
+            "Builders complete · opening blind review",
+            "Reviewers agree · cross-platform gates running",
+            "Landed safely · memory updated",
+        ];
         self.notice = labels[self.run_step].into();
         if self.run_step == 3 {
             if let Some(ticket) = self.tickets.get_mut(self.selected_ticket) {
@@ -77,29 +195,48 @@ impl SoftwareFactoryApp {
                 ticket.progress = 100;
             }
         }
+        self.save();
         cx.notify();
     }
 
     fn add_ticket(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.tickets.push(Ticket {
             title: "Turn the latest annoyance into a skill edit".into(),
-            meta: format!("SF-{} · new intake · decision memory", 105 + self.tickets.len()),
+            meta: format!(
+                "SF-{} · new intake · decision memory",
+                105 + self.tickets.len()
+            ),
             stage: "Decide".into(),
             progress: 8,
         });
         self.selected_ticket = self.tickets.len() - 1;
         self.notice = "New ticket added to the autonomous queue".into();
+        self.save();
         cx.notify();
     }
 
-    fn choose_ticket(&mut self, index: usize, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn choose_ticket(
+        &mut self,
+        index: usize,
+        _: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.selected_ticket = index;
         self.notice = format!("Selected {}", self.tickets[index].title);
+        self.save();
         cx.notify();
     }
 
     fn pill(text: impl Into<SharedString>, color: u32) -> impl IntoElement {
-        div().px_2().py_1().rounded_full().bg(rgb(color)).text_xs().text_color(rgb(BG)).child(text.into())
+        div()
+            .px_2()
+            .py_1()
+            .rounded_full()
+            .bg(rgb(color))
+            .text_xs()
+            .text_color(rgb(BG))
+            .child(text.into())
     }
 
     fn card(title: &'static str, body: impl IntoElement) -> impl IntoElement {
@@ -112,11 +249,22 @@ impl SoftwareFactoryApp {
             .bg(rgb(PANEL))
             .border_1()
             .border_color(rgb(BORDER))
-            .child(div().flex().items_center().justify_between().child(div().text_sm().text_color(rgb(TEXT)).child(title)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_sm().text_color(rgb(TEXT)).child(title)),
+            )
             .child(body)
     }
 
-    fn stat(label: &'static str, value: &'static str, detail: &'static str, accent: u32) -> impl IntoElement {
+    fn stat(
+        label: &'static str,
+        value: &'static str,
+        detail: &'static str,
+        accent: u32,
+    ) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -131,7 +279,13 @@ impl SoftwareFactoryApp {
             .child(div().text_xs().text_color(rgb(MUTED)).child(detail))
     }
 
-    fn stage_card(number: &'static str, title: &'static str, subtitle: &'static str, status: &'static str, color: u32) -> impl IntoElement {
+    fn stage_card(
+        number: &'static str,
+        title: &'static str,
+        subtitle: &'static str,
+        status: &'static str,
+        color: u32,
+    ) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -142,20 +296,76 @@ impl SoftwareFactoryApp {
             .bg(rgb(PANEL_ALT))
             .border_1()
             .border_color(rgb(BORDER))
-            .child(div().flex().items_center().justify_between().child(div().text_xs().text_color(rgb(MUTED)).child(number)).child(Self::pill(status, color)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(number))
+                    .child(Self::pill(status, color)),
+            )
             .child(div().text_sm().text_color(rgb(TEXT)).child(title))
             .child(div().text_xs().text_color(rgb(MUTED)).child(subtitle))
     }
 
     fn overview(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.selected_ticket.min(self.tickets.len().saturating_sub(1));
+        let selected = self
+            .selected_ticket
+            .min(self.tickets.len().saturating_sub(1));
 
         let header = div()
             .flex()
             .items_center()
             .justify_between()
-            .child(div().flex().flex_col().gap_1().child(div().text_2xl().text_color(rgb(TEXT)).child("Ship while you sleep.")).child(div().text_sm().text_color(rgb(MUTED)).child("A decision-first control plane for autonomous teams.")))
-            .child(div().flex().gap_2().child(div().px_3().py_2().rounded_md().bg(rgb(CYAN)).text_sm().text_color(rgb(BG)).cursor_pointer().on_mouse_up(MouseButton::Left, cx.listener(Self::run_factory)).child("Run factory")).child(div().px_3().py_2().rounded_md().bg(rgb(PANEL_ALT)).border_1().border_color(rgb(BORDER)).text_sm().text_color(rgb(TEXT)).cursor_pointer().on_mouse_up(MouseButton::Left, cx.listener(Self::add_ticket)).child("+ New ticket")));
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_2xl()
+                            .text_color(rgb(TEXT))
+                            .child("Ship while you sleep."),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(MUTED))
+                            .child("A decision-first control plane for autonomous teams."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(rgb(CYAN))
+                            .text_sm()
+                            .text_color(rgb(BG))
+                            .cursor_pointer()
+                            .on_mouse_up(MouseButton::Left, cx.listener(Self::run_factory))
+                            .child("Run factory"),
+                    )
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(rgb(PANEL_ALT))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .text_sm()
+                            .text_color(rgb(TEXT))
+                            .cursor_pointer()
+                            .on_mouse_up(MouseButton::Left, cx.listener(Self::add_ticket))
+                            .child("+ New ticket"),
+                    ),
+            );
 
         let stats = div()
             .flex()
@@ -169,32 +379,125 @@ impl SoftwareFactoryApp {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xs().text_color(rgb(MUTED)).child("FACTORY PIPELINE"))
-            .child(div().flex().gap_2().child(Self::stage_card("01", "Decide", "memory before prompts", "READY", CYAN)).child(Self::stage_card("02", "Enforce", "rules become checks", "14 / 15", CYAN)).child(Self::stage_card("03", "Split", "blind builders + review", "2 ROUNDS", AMBER)).child(Self::stage_card("04", "Land", "one writer to main", "GATED", CYAN)).child(Self::stage_card("05", "Improve", "A/B the annoyance", "QUEUED", AMBER)));
-
-        let queue = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .w(px(610.))
-            .child(div().text_xs().text_color(rgb(MUTED)).child("AUTONOMOUS QUEUE"))
-            .child(div().flex().flex_col().gap_2().children(self.tickets.iter().enumerate().map(|(index, ticket)| {
-                let is_selected = index == selected;
-                let accent = if is_selected { CYAN } else { BORDER };
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("FACTORY PIPELINE"),
+            )
+            .child(
                 div()
                     .flex()
-                    .flex_col()
                     .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(rgb(if is_selected { 0x18242b } else { PANEL }))
-                    .border_1()
-                    .border_color(rgb(accent))
-                    .cursor_pointer()
-                    .on_mouse_up(MouseButton::Left, cx.listener(move |app, event: &MouseUpEvent, window, cx| app.choose_ticket(index, event, window, cx)))
-                    .child(div().flex().items_center().justify_between().child(div().text_sm().text_color(rgb(TEXT)).child(ticket.title.clone())).child(Self::pill(ticket.stage.clone(), if ticket.stage == "Landed" { CYAN } else { AMBER })))
-                    .child(div().flex().items_center().justify_between().child(div().text_xs().text_color(rgb(MUTED)).child(ticket.meta.clone())).child(div().text_xs().text_color(rgb(MUTED)).child(format!("{}%", ticket.progress))))
-            })));
+                    .child(Self::stage_card(
+                        "01",
+                        "Decide",
+                        "memory before prompts",
+                        "READY",
+                        CYAN,
+                    ))
+                    .child(Self::stage_card(
+                        "02",
+                        "Enforce",
+                        "rules become checks",
+                        "14 / 15",
+                        CYAN,
+                    ))
+                    .child(Self::stage_card(
+                        "03",
+                        "Split",
+                        "blind builders + review",
+                        "2 ROUNDS",
+                        AMBER,
+                    ))
+                    .child(Self::stage_card(
+                        "04",
+                        "Land",
+                        "one writer to main",
+                        "GATED",
+                        CYAN,
+                    ))
+                    .child(Self::stage_card(
+                        "05",
+                        "Improve",
+                        "A/B the annoyance",
+                        "QUEUED",
+                        AMBER,
+                    )),
+            );
+
+        let queue =
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .w(px(610.))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child("AUTONOMOUS QUEUE"),
+                )
+                .child(div().flex().flex_col().gap_2().children(
+                    self.tickets.iter().enumerate().map(|(index, ticket)| {
+                        let is_selected = index == selected;
+                        let accent = if is_selected { CYAN } else { BORDER };
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .p_3()
+                            .rounded_lg()
+                            .bg(rgb(if is_selected { 0x18242b } else { PANEL }))
+                            .border_1()
+                            .border_color(rgb(accent))
+                            .cursor_pointer()
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |app, event: &MouseUpEvent, window, cx| {
+                                    app.choose_ticket(index, event, window, cx)
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(TEXT))
+                                            .child(ticket.title.clone()),
+                                    )
+                                    .child(Self::pill(
+                                        ticket.stage.clone(),
+                                        if ticket.stage == "Landed" {
+                                            CYAN
+                                        } else {
+                                            AMBER
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(MUTED))
+                                            .child(ticket.meta.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(MUTED))
+                                            .child(format!("{}%", ticket.progress)),
+                                    ),
+                            )
+                    }),
+                ));
 
         let memory = Self::card(
             "DECISION MEMORY",
@@ -207,13 +510,62 @@ impl SoftwareFactoryApp {
         );
 
         let queue_and_memory = div().flex().gap_4().child(queue).child(memory);
-        let notice = div().p_3().rounded_lg().bg(rgb(0x10221f)).border_1().border_color(rgb(0x2c6d62)).text_sm().text_color(rgb(CYAN)).child(self.notice.clone());
+        let notice = div()
+            .p_3()
+            .rounded_lg()
+            .bg(rgb(0x10221f))
+            .border_1()
+            .border_color(rgb(0x2c6d62))
+            .text_sm()
+            .text_color(rgb(CYAN))
+            .child(self.notice.clone());
 
-        div().flex().flex_col().gap_4().child(header).child(stats).child(pipeline).child(queue_and_memory).child(notice)
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(header)
+            .child(stats)
+            .child(pipeline)
+            .child(queue_and_memory)
+            .child(notice)
     }
 
-    fn section_view(&self, title: &'static str, subtitle: &'static str, cards: Vec<(&'static str, &'static str, &'static str)>) -> impl IntoElement {
-        div().flex().flex_col().gap_4().child(div().flex().flex_col().gap_1().child(div().text_2xl().text_color(rgb(TEXT)).child(title)).child(div().text_sm().text_color(rgb(MUTED)).child(subtitle))).child(div().flex().flex_col().gap_3().children(cards.into_iter().map(|(label, body, status)| Self::card(label, div().flex().flex_col().gap_2().child(div().text_sm().text_color(rgb(TEXT)).child(body)).child(Self::pill(status, CYAN))))))
+    fn section_view(
+        &self,
+        title: &'static str,
+        subtitle: &'static str,
+        cards: Vec<(&'static str, &'static str, &'static str)>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_2xl().text_color(rgb(TEXT)).child(title))
+                    .child(div().text_sm().text_color(rgb(MUTED)).child(subtitle)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(cards.into_iter().map(|(label, body, status)| {
+                        Self::card(
+                            label,
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(div().text_sm().text_color(rgb(TEXT)).child(body))
+                                .child(Self::pill(status, CYAN)),
+                        )
+                    })),
+            )
     }
 }
 
@@ -222,34 +574,131 @@ impl Render for SoftwareFactoryApp {
         let section = self.section;
         let content = match section {
             Section::Overview => self.overview(cx).into_any_element(),
-            Section::Decide => self.section_view("Decide", "Make the decision once. Store the reasoning where every agent can read it.", vec![
-                ("/design-principles", "Tradeoffs, defaults, and things that must never happen.", "12 RULES"),
-                ("/project-goals", "Priorities translated into measurable outcomes.", "4 METRICS"),
-                ("/empirical-research", "Experiments that answer a question before code is written.", "3 ACTIVE"),
-            ]).into_any_element(),
-            Section::Enforce => self.section_view("Enforce", "Delete prose when a type, lint, test, or mutation check can enforce it.", vec![
-                ("Lint contract", "15 rules checked in code; 1 rule needs a new assertion.", "14 / 15"),
-                ("Mutation lab", "Five planted bugs replayed against the current test suite.", "4 CAUGHT"),
-                ("Cross-platform gate", "The same commit is checked on Windows, macOS, and Linux.", "GREEN"),
-            ]).into_any_element(),
-            Section::Split => self.section_view("Split", "Independent builders. Anonymous reviewers. Reproducible bugs only.", vec![
-                ("Builder A", "Isolated workspace · implementation path 1.", "READY"),
-                ("Builder B", "Isolated workspace · implementation path 2.", "READY"),
-                ("Blind reviewers", "Two different model profiles, two rounds maximum.", "WAITING"),
-            ]).into_any_element(),
-            Section::Land => self.section_view("Land", "One writer to main. Batch no larger than three changes.", vec![
-                ("Merge queue", "SF-104 is next; the queue is ordered by verification evidence.", "1 NEXT"),
-                ("Bisect", "If a gate fails, split the batch and return only the bad change.", "ARMED"),
-                ("Platform gates", "Linux, macOS, and Windows checks must all be green.", "3 / 3"),
-            ]).into_any_element(),
-            Section::Improve => self.section_view("Improve", "Turn an annoyance into a skill edit, then keep it only if it wins.", vec![
-                ("Experiment 07", "Concise agent brief vs. current brief on the same task set.", "RUNNING"),
-                ("Blind judge", "The judge does not know which version produced the result.", "HIDDEN"),
-                ("Memory writeback", "Winning edits become durable skills; neutral edits are deleted.", "AUTO"),
-            ]).into_any_element(),
+            Section::Decide => self
+                .section_view(
+                    "Decide",
+                    "Make the decision once. Store the reasoning where every agent can read it.",
+                    vec![
+                        (
+                            "/design-principles",
+                            "Tradeoffs, defaults, and things that must never happen.",
+                            "12 RULES",
+                        ),
+                        (
+                            "/project-goals",
+                            "Priorities translated into measurable outcomes.",
+                            "4 METRICS",
+                        ),
+                        (
+                            "/empirical-research",
+                            "Experiments that answer a question before code is written.",
+                            "3 ACTIVE",
+                        ),
+                    ],
+                )
+                .into_any_element(),
+            Section::Enforce => self
+                .section_view(
+                    "Enforce",
+                    "Delete prose when a type, lint, test, or mutation check can enforce it.",
+                    vec![
+                        (
+                            "Lint contract",
+                            "15 rules checked in code; 1 rule needs a new assertion.",
+                            "14 / 15",
+                        ),
+                        (
+                            "Mutation lab",
+                            "Five planted bugs replayed against the current test suite.",
+                            "4 CAUGHT",
+                        ),
+                        (
+                            "Cross-platform gate",
+                            "The same commit is checked on Windows, macOS, and Linux.",
+                            "GREEN",
+                        ),
+                    ],
+                )
+                .into_any_element(),
+            Section::Split => self
+                .section_view(
+                    "Split",
+                    "Independent builders. Anonymous reviewers. Reproducible bugs only.",
+                    vec![
+                        (
+                            "Builder A",
+                            "Isolated workspace · implementation path 1.",
+                            "READY",
+                        ),
+                        (
+                            "Builder B",
+                            "Isolated workspace · implementation path 2.",
+                            "READY",
+                        ),
+                        (
+                            "Blind reviewers",
+                            "Two different model profiles, two rounds maximum.",
+                            "WAITING",
+                        ),
+                    ],
+                )
+                .into_any_element(),
+            Section::Land => self
+                .section_view(
+                    "Land",
+                    "One writer to main. Batch no larger than three changes.",
+                    vec![
+                        (
+                            "Merge queue",
+                            "SF-104 is next; the queue is ordered by verification evidence.",
+                            "1 NEXT",
+                        ),
+                        (
+                            "Bisect",
+                            "If a gate fails, split the batch and return only the bad change.",
+                            "ARMED",
+                        ),
+                        (
+                            "Platform gates",
+                            "Linux, macOS, and Windows checks must all be green.",
+                            "3 / 3",
+                        ),
+                    ],
+                )
+                .into_any_element(),
+            Section::Improve => self
+                .section_view(
+                    "Improve",
+                    "Turn an annoyance into a skill edit, then keep it only if it wins.",
+                    vec![
+                        (
+                            "Experiment 07",
+                            "Concise agent brief vs. current brief on the same task set.",
+                            "RUNNING",
+                        ),
+                        (
+                            "Blind judge",
+                            "The judge does not know which version produced the result.",
+                            "HIDDEN",
+                        ),
+                        (
+                            "Memory writeback",
+                            "Winning edits become durable skills; neutral edits are deleted.",
+                            "AUTO",
+                        ),
+                    ],
+                )
+                .into_any_element(),
         };
 
-        let nav = |label: &'static str, selected: bool, handler: fn(&mut SoftwareFactoryApp, &MouseUpEvent, &mut Window, &mut Context<SoftwareFactoryApp>)| {
+        let nav = |label: &'static str,
+                   selected: bool,
+                   handler: fn(
+            &mut SoftwareFactoryApp,
+            &MouseUpEvent,
+            &mut Window,
+            &mut Context<SoftwareFactoryApp>,
+        )| {
             div()
                 .w_full()
                 .px_3()
@@ -263,13 +712,35 @@ impl Render for SoftwareFactoryApp {
                 .child(label)
         };
 
-
         let brand = div()
             .flex()
             .items_center()
             .gap_2()
-            .child(div().size_8().rounded_md().bg(rgb(CYAN)).text_color(rgb(BG)).text_lg().flex().items_center().justify_center().child("F"))
-            .child(div().flex().flex_col().gap_1().child(div().text_sm().text_color(rgb(TEXT)).child("FORGEFLOW")).child(div().text_xs().text_color(rgb(MUTED)).child("software factory")));
+            .child(
+                div()
+                    .size_8()
+                    .rounded_md()
+                    .bg(rgb(CYAN))
+                    .text_color(rgb(BG))
+                    .text_lg()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child("F"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().text_color(rgb(TEXT)).child("FORGEFLOW"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("software factory"),
+                    ),
+            );
 
         let sidebar = div()
             .flex()
@@ -281,12 +752,36 @@ impl Render for SoftwareFactoryApp {
             .border_color(rgb(BORDER))
             .child(brand)
             .child(div().flex().flex_col().gap_1().children(vec![
-                nav("Overview", section == Section::Overview, SoftwareFactoryApp::select_overview),
-                nav("01  Decide", section == Section::Decide, SoftwareFactoryApp::select_decide),
-                nav("02  Enforce", section == Section::Enforce, SoftwareFactoryApp::select_enforce),
-                nav("03  Split", section == Section::Split, SoftwareFactoryApp::select_split),
-                nav("04  Land", section == Section::Land, SoftwareFactoryApp::select_land),
-                nav("05  Improve", section == Section::Improve, SoftwareFactoryApp::select_improve),
+                nav(
+                    "Overview",
+                    section == Section::Overview,
+                    SoftwareFactoryApp::select_overview,
+                ),
+                nav(
+                    "01  Decide",
+                    section == Section::Decide,
+                    SoftwareFactoryApp::select_decide,
+                ),
+                nav(
+                    "02  Enforce",
+                    section == Section::Enforce,
+                    SoftwareFactoryApp::select_enforce,
+                ),
+                nav(
+                    "03  Split",
+                    section == Section::Split,
+                    SoftwareFactoryApp::select_split,
+                ),
+                nav(
+                    "04  Land",
+                    section == Section::Land,
+                    SoftwareFactoryApp::select_land,
+                ),
+                nav(
+                    "05  Improve",
+                    section == Section::Improve,
+                    SoftwareFactoryApp::select_improve,
+                ),
             ]))
             .child(
                 div()
@@ -300,16 +795,43 @@ impl Render for SoftwareFactoryApp {
                     .border_1()
                     .border_color(rgb(BORDER))
                     .child(div().text_xs().text_color(rgb(MUTED)).child("SOURCE POST"))
-                    .child(div().text_xs().text_color(rgb(TEXT)).child("@0xCodez · captured locally"))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child("8 slide images · Rust + GPUI")),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(TEXT))
+                            .child("@0xCodez · captured locally"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("8 slide images · Rust + GPUI"),
+                    ),
             );
 
         let topbar = div()
             .flex()
             .items_center()
             .justify_between()
-            .child(div().flex().items_center().gap_2().child(div().size_2().rounded_full().bg(rgb(CYAN))).child(div().text_xs().text_color(rgb(MUTED)).child("FACTORY / CONTROL PLANE")))
-            .child(div().text_xs().text_color(rgb(MUTED)).child("LOCAL MODE · NO CLOUD REQUIRED"));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().size_2().rounded_full().bg(rgb(CYAN)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("FACTORY / CONTROL PLANE"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("LOCAL MODE · NO CLOUD REQUIRED"),
+            );
 
         div()
             .flex()
@@ -317,15 +839,30 @@ impl Render for SoftwareFactoryApp {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .child(sidebar)
-            .child(div().flex().flex_col().flex_1().gap_4().p_6().child(topbar).child(content))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap_4()
+                    .p_6()
+                    .child(topbar)
+                    .child(content),
+            )
     }
 }
 
 fn main() {
     application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1440.), px(940.)), cx);
-        cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| SoftwareFactoryApp::new())).detach_and_log_err(cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            |_, cx| cx.new(|_| SoftwareFactoryApp::load()),
+        )
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
 }
-
