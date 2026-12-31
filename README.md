@@ -16,6 +16,7 @@ A Rust + GPUI desktop control plane inspired by the captured `@0xCodez` post.
 - Truncated unstaged diff preview for land review
 - Split-stage builder workspace provisioning through detached Git worktrees
 - Per-builder `cargo +nightly check` verification with independent status badges
+- Split completion gate that advances a ticket only after both builders are green
 
 ## Run
 

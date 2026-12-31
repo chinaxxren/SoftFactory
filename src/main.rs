@@ -374,6 +374,31 @@ impl SoftwareFactoryApp {
         cx.notify();
     }
 
+    fn finish_split_if_ready(&mut self) {
+        let all_ready = self.builders.len() >= 2
+            && self.builders.iter().all(|builder| {
+                builder.status.starts_with("READY") && builder.check_status.starts_with("GREEN")
+            });
+        if !all_ready {
+            return;
+        }
+
+        let mut announce = false;
+        if let Some(ticket) = self.tickets.get_mut(self.selected_ticket) {
+            if ticket.progress < 100 && ticket.stage != "Landed" {
+                if ticket.stage != "Review room" {
+                    ticket.stage = "Review room".into();
+                    ticket.progress = ticket.progress.max(72);
+                    announce = true;
+                }
+                self.notice = "Split complete · both builders passed checks".into();
+            }
+        }
+        if announce {
+            self.record_activity("SPLIT", "Both isolated builders passed their checks");
+        }
+    }
+
     fn verify_builder(
         &mut self,
         index: usize,
@@ -446,6 +471,7 @@ impl SoftwareFactoryApp {
             }
         }
 
+        self.finish_split_if_ready();
         self.save();
         cx.notify();
     }
@@ -1069,6 +1095,34 @@ impl SoftwareFactoryApp {
                 )
                 .child(
                     div()
+                        .text_xs()
+                        .text_color(rgb(
+                            if self.builders.len() >= 2
+                                && self.builders.iter().all(|builder| {
+                                    builder.status.starts_with("READY")
+                                        && builder.check_status.starts_with("GREEN")
+                                })
+                            {
+                                CYAN
+                            } else {
+                                MUTED
+                            },
+                        ))
+                        .child(
+                            if self.builders.len() >= 2
+                                && self.builders.iter().all(|builder| {
+                                    builder.status.starts_with("READY")
+                                        && builder.check_status.starts_with("GREEN")
+                                })
+                            {
+                                "SPLIT COMPLETE · 2 / 2 BUILDERS GREEN"
+                            } else {
+                                "SPLIT READY WHEN BOTH BUILDERS PASS"
+                            },
+                        ),
+                )
+                .child(
+                    div()
                         .px_2()
                         .py_1()
                         .rounded_md()
@@ -1560,4 +1614,48 @@ fn main() {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BuilderWorkspace, SoftwareFactoryApp};
+
+    fn builder(name: &str, check_status: &str) -> BuilderWorkspace {
+        BuilderWorkspace {
+            name: name.into(),
+            path: format!("C:/forgeflow/{name}"),
+            status: "READY · detached HEAD".into(),
+            check_status: check_status.into(),
+        }
+    }
+
+    #[test]
+    fn split_completes_when_both_builders_are_green() {
+        let mut app = SoftwareFactoryApp::defaults();
+        app.builders = vec![
+            builder("builder-a", "GREEN · cargo check"),
+            builder("builder-b", "GREEN · cargo check"),
+        ];
+
+        app.finish_split_if_ready();
+
+        assert_eq!(app.tickets[0].stage, "Review room");
+        assert_eq!(app.tickets[0].progress, 72);
+        assert_eq!(app.notice, "Split complete · both builders passed checks");
+    }
+
+    #[test]
+    fn split_stays_open_until_every_builder_is_green() {
+        let mut app = SoftwareFactoryApp::defaults();
+        app.builders = vec![
+            builder("builder-a", "GREEN · cargo check"),
+            builder("builder-b", "FAILED · cargo check"),
+        ];
+
+        app.finish_split_if_ready();
+
+        assert_eq!(app.tickets[0].stage, "Review room");
+        assert_eq!(app.tickets[0].progress, 72);
+        assert_ne!(app.notice, "Split complete · both builders passed checks");
+    }
 }
